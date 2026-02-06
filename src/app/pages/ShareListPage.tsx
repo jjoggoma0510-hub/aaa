@@ -5,9 +5,10 @@ import { Plus } from 'lucide-react';
 
 const ShareListPage: React.FC = () => {
   const navigate = useNavigate();
-  const { posts, getUserById } = useApp();
+  const { posts, getUserById, isUserBlocked } = useApp();
 
-  const sharePosts = posts.filter((p) => p.type === 'share');
+  // Filter out posts from blocked users
+  const sharePosts = posts.filter((p) => p.type === 'share' && !isUserBlocked(p.authorId));
 
   const getStatusBadge = (status: string) => {
     const styles = {

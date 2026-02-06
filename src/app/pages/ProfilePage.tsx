@@ -1,7 +1,7 @@
 import React from 'react';
 import { useNavigate } from 'react-router';
 import { useApp } from '../context/AppContext';
-import { ChevronRight, Bell, FileText, User as UserIcon, LogOut } from 'lucide-react';
+import { ChevronRight, Bell, FileText, User as UserIcon, LogOut, Settings } from 'lucide-react';
 
 const ProfilePage: React.FC = () => {
   const navigate = useNavigate();
@@ -40,6 +40,17 @@ const ProfilePage: React.FC = () => {
 
       {/* Menu Items */}
       <div className="bg-white mb-2">
+        <button
+          onClick={() => navigate('/settings')}
+          className="w-full px-6 py-4 flex items-center justify-between border-b border-gray-100"
+        >
+          <div className="flex items-center gap-3">
+            <Settings className="w-5 h-5 text-[#777777]" />
+            <span>설정</span>
+          </div>
+          <ChevronRight className="w-5 h-5 text-[#777777]" />
+        </button>
+
         <button
           onClick={() => navigate('/profile/notifications')}
           className="w-full px-6 py-4 flex items-center justify-between border-b border-gray-100"

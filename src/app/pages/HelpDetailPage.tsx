@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate, useParams } from 'react-router';
 import { useApp } from '../context/AppContext';
-import { ChevronLeft, Clock } from 'lucide-react';
+import { ChevronLeft, Clock, MoreVertical } from 'lucide-react';
 import { toast } from 'sonner';
 import Slider from 'react-slick';
 import 'slick-carousel/slick/slick.css';
@@ -18,10 +18,17 @@ const HelpDetailPage: React.FC = () => {
     cancelApplication,
     applications,
     closePost,
+    blockUser,
+    isUserBlocked,
+    reportUser,
   } = useApp();
 
   const [showConfirmDialog, setShowConfirmDialog] = useState(false);
   const [confirmAction, setConfirmAction] = useState<'apply' | 'cancel' | 'close' | null>(null);
+  const [showMenuModal, setShowMenuModal] = useState(false);
+  const [showReportModal, setShowReportModal] = useState(false);
+  const [reportReason, setReportReason] = useState<'inappropriate' | 'advertisement' | 'bad-manner' | 'other'>('inappropriate');
+  const [reportDescription, setReportDescription] = useState('');
 
   const post = id ? getPostById(id) : undefined;
   const author = post ? getUserById(post.authorId) : undefined;
@@ -113,6 +120,27 @@ const HelpDetailPage: React.FC = () => {
     slidesToShow: 1,
     slidesToScroll: 1,
     arrows: false,
+  };
+
+  const handleBlockUser = () => {
+    if (!author) return;
+    blockUser(author.id);
+    toast.success('사용자가 차단되었습니다');
+    setShowMenuModal(false);
+  };
+
+  const handleReport = () => {
+    setShowMenuModal(false);
+    setShowReportModal(true);
+  };
+
+  const submitReport = () => {
+    if (!author) return;
+    reportUser(author.id, reportReason, reportDescription);
+    toast.success('신고가 접수되었습니다');
+    setShowReportModal(false);
+    setReportReason('inappropriate');
+    setReportDescription('');
   };
 
   return (
@@ -318,6 +346,95 @@ const HelpDetailPage: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Menu Modal */}
+      {showMenuModal && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-6">
+          <div className="bg-white rounded-lg w-full max-w-sm">
+            <button
+              onClick={handleBlockUser}
+              className="w-full px-6 py-4 text-left border-b border-gray-100 hover:bg-gray-50"
+            >
+              차단하기
+            </button>
+            <button
+              onClick={handleReport}
+              className="w-full px-6 py-4 text-left hover:bg-gray-50"
+            >
+              신고하기
+            </button>
+            <button
+              onClick={() => setShowMenuModal(false)}
+              className="w-full px-6 py-4 text-center text-[#777777] border-t border-gray-200"
+            >
+              취소
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Report Modal */}
+      {showReportModal && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-6">
+          <div className="bg-white rounded-lg p-6 w-full max-w-sm">
+            <h3 className="text-lg mb-4">신고하기</h3>
+            
+            <div className="mb-4">
+              <label className="block text-sm mb-2">신고 사유</label>
+              <select
+                value={reportReason}
+                onChange={(e) => setReportReason(e.target.value as any)}
+                className="w-full px-4 py-3 rounded-lg border border-gray-300 focus:outline-none focus:ring-2 focus:ring-[#4CAF8E]"
+              >
+                <option value="inappropriate">부적절한 내용</option>
+                <option value="advertisement">상업적 광고</option>
+                <option value="bad-manner">비매너</option>
+                <option value="other">기타</option>
+              </select>
+            </div>
+
+            <div className="mb-6">
+              <label className="block text-sm mb-2">상세 내용 (선택)</label>
+              <textarea
+                value={reportDescription}
+                onChange={(e) => setReportDescription(e.target.value)}
+                placeholder="신고 사유를 자세히 설명해주세요"
+                rows={3}
+                className="w-full px-4 py-3 rounded-lg border border-gray-300 focus:outline-none focus:ring-2 focus:ring-[#4CAF8E] resize-none"
+              />
+            </div>
+
+            <div className="flex gap-3">
+              <button
+                onClick={() => {
+                  setShowReportModal(false);
+                  setReportReason('inappropriate');
+                  setReportDescription('');
+                }}
+                className="flex-1 py-3 bg-gray-200 text-[#333333] rounded-lg"
+              >
+                취소
+              </button>
+              <button
+                onClick={submitReport}
+                className="flex-1 py-3 bg-red-500 text-white rounded-lg"
+              >
+                신고
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* More Vertical Button */}
+      {!isAuthor && (
+        <button
+          onClick={() => setShowMenuModal(true)}
+          className="absolute top-4 right-4 z-20"
+        >
+          <MoreVertical className="w-6 h-6" />
+        </button>
       )}
     </div>
   );

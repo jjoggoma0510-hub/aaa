@@ -15,6 +15,11 @@ import NotificationsPage from './pages/NotificationsPage';
 import MyApplicationsPage from './pages/MyApplicationsPage';
 import MyPostsPage from './pages/MyPostsPage';
 import PostApplicationsPage from './pages/PostApplicationsPage';
+import SettingsPage from './pages/SettingsPage';
+import PrivacyPage from './pages/PrivacyPage';
+import BlocksPage from './pages/BlocksPage';
+import ReportsPage from './pages/ReportsPage';
+import NotificationSettingsPage from './pages/NotificationSettingsPage';
 import { RequireAuth } from './components/RouteGuards';
 
 export const router = createBrowserRouter([
@@ -90,6 +95,26 @@ export const router = createBrowserRouter([
       {
         path: '/profile/post/:id/applications',
         Component: PostApplicationsPage,
+      },
+      {
+        path: '/settings',
+        Component: SettingsPage,
+      },
+      {
+        path: '/settings/privacy',
+        Component: PrivacyPage,
+      },
+      {
+        path: '/settings/blocks',
+        Component: BlocksPage,
+      },
+      {
+        path: '/settings/reports',
+        Component: ReportsPage,
+      },
+      {
+        path: '/settings/notifications',
+        Component: NotificationSettingsPage,
       },
     ],
   },

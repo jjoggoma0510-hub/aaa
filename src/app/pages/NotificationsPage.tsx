@@ -9,6 +9,13 @@ const NotificationsPage: React.FC = () => {
 
   const userNotifications = notifications.filter((n) => n.userId === user?.id);
 
+  // Sort notifications: high priority first, then by creation time
+  const sortedNotifications = [...userNotifications].sort((a, b) => {
+    if (a.priority === 'high' && b.priority !== 'high') return -1;
+    if (a.priority !== 'high' && b.priority === 'high') return 1;
+    return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+  });
+
   const handleNotificationClick = (notification: typeof notifications[0]) => {
     markNotificationAsRead(notification.id);
     navigate(`/${notification.type === 'application-received' || notification.type === 'application-cancelled' ? 'help' : 'share'}/${notification.postId}`);
@@ -45,18 +52,27 @@ const NotificationsPage: React.FC = () => {
           </div>
         ) : (
           <div className="space-y-2">
-            {userNotifications.map((notification) => (
+            {sortedNotifications.map((notification) => (
               <div
                 key={notification.id}
                 onClick={() => handleNotificationClick(notification)}
                 className={`bg-white rounded-lg p-4 cursor-pointer ${
                   !notification.read ? 'border-l-4 border-[#4CAF8E]' : ''
+                } ${
+                  notification.priority === 'high' ? 'bg-red-50 border-l-4 border-red-500' : ''
                 }`}
               >
-                <p className={notification.read ? 'text-[#777777]' : ''}>
-                  {notification.message}
-                </p>
-                <p className="text-xs text-[#777777] mt-2">
+                <div className="flex items-start justify-between gap-2 mb-2">
+                  <p className={notification.read && notification.priority !== 'high' ? 'text-[#777777]' : ''}>
+                    {notification.message}
+                  </p>
+                  {notification.priority === 'high' && (
+                    <span className="bg-red-500 text-white text-xs px-2 py-1 rounded whitespace-nowrap">
+                      중요
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-[#777777]">
                   {formatTime(notification.createdAt)}
                 </p>
               </div>

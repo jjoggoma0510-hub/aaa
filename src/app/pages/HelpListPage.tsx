@@ -5,9 +5,10 @@ import { Plus } from 'lucide-react';
 
 const HelpListPage: React.FC = () => {
   const navigate = useNavigate();
-  const { posts, getUserById } = useApp();
+  const { posts, getUserById, isUserBlocked } = useApp();
 
-  const helpPosts = posts.filter((p) => p.type === 'help');
+  // Filter out posts from blocked users
+  const helpPosts = posts.filter((p) => p.type === 'help' && !isUserBlocked(p.authorId));
 
   const getStatusBadge = (status: string) => {
     const styles = {

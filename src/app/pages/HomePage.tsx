@@ -5,9 +5,10 @@ import { Plus, ChevronRight } from 'lucide-react';
 
 const HomePage: React.FC = () => {
   const navigate = useNavigate();
-  const { posts, user, getUserById } = useApp();
+  const { posts, user, getUserById, isUserBlocked } = useApp();
 
-  const sharePosts = posts.filter((p) => p.type === 'share').slice(0, 5);
+  // Filter out posts from blocked users
+  const sharePosts = posts.filter((p) => p.type === 'share' && !isUserBlocked(p.authorId)).slice(0, 5);
 
   return (
     <div className="min-h-screen bg-[#F5F6F4] max-w-lg mx-auto">

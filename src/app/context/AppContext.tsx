@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
+import * as api from '../utils/api';
 
 // Types
 export type PostStatus = 'recruiting' | 'in-progress' | 'confirmed' | 'closed';
@@ -46,6 +47,7 @@ export interface Notification {
   message: string;
   createdAt: string;
   read: boolean;
+  priority?: 'high' | 'normal'; // New: notification priority
 }
 
 export interface HistoryItem {
@@ -54,11 +56,43 @@ export interface HistoryItem {
   timestamp: string;
 }
 
+// New: Block interface
+export interface Block {
+  id: string;
+  blockerId: string;
+  blockedUserId: string;
+  createdAt: string;
+}
+
+// New: Report interface
+export interface Report {
+  id: string;
+  reporterId: string;
+  reportedUserId?: string;
+  postId?: string;
+  reason: 'inappropriate' | 'advertisement' | 'bad-manner' | 'other';
+  description: string;
+  status: 'pending' | 'in-progress' | 'completed';
+  createdAt: string;
+}
+
+// New: Notification settings
+export interface NotificationSettings {
+  inApp: boolean;
+  push: boolean;
+  applicationReceived: boolean;
+  applicationCancelled: boolean;
+  statusChanged: boolean;
+}
+
 interface AppContextType {
   user: User | null;
   posts: Post[];
   applications: Application[];
   notifications: Notification[];
+  blocks: Block[];
+  reports: Report[];
+  notificationSettings: NotificationSettings;
   login: (phone: string) => void;
   setUserInfo: (apartment: string, building: string, unit: string) => void;
   approveUser: () => void;
@@ -76,6 +110,13 @@ interface AppContextType {
   getUserApplications: () => Application[];
   getUserPosts: () => Post[];
   getUserById: (id: string) => User | undefined;
+  blockUser: (userId: string) => void;
+  unblockUser: (userId: string) => void;
+  getBlockedUsers: () => User[];
+  isUserBlocked: (userId: string) => boolean;
+  reportUser: (userId: string, postId: string | undefined, reason: Report['reason'], description: string) => void;
+  getUserReports: () => Report[];
+  updateNotificationSettings: (settings: Partial<NotificationSettings>) => void;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
@@ -88,6 +129,9 @@ interface StorageData {
   applications: Application[];
   notifications: Notification[];
   users: User[];
+  blocks: Block[];
+  reports: Report[];
+  notificationSettings: NotificationSettings;
 }
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -96,6 +140,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [applications, setApplications] = useState<Application[]>([]);
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [users, setUsers] = useState<User[]>([]);
+  const [blocks, setBlocks] = useState<Block[]>([]);
+  const [reports, setReports] = useState<Report[]>([]);
+  const [notificationSettings, setNotificationSettings] = useState<NotificationSettings>({
+    inApp: true,
+    push: true,
+    applicationReceived: true,
+    applicationCancelled: true,
+    statusChanged: true,
+  });
 
   // Load data from localStorage
   useEffect(() => {
@@ -108,6 +161,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setApplications(data.applications || []);
         setNotifications(data.notifications || []);
         setUsers(data.users || []);
+        setBlocks(data.blocks || []);
+        setReports(data.reports || []);
+        setNotificationSettings(data.notificationSettings || {
+          inApp: true,
+          push: true,
+          applicationReceived: true,
+          applicationCancelled: true,
+          statusChanged: true,
+        });
       } catch (error) {
         console.error('Failed to load data:', error);
       }
@@ -128,9 +190,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       applications,
       notifications,
       users,
+      blocks,
+      reports,
+      notificationSettings,
     };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-  }, [user, posts, applications, notifications, users]);
+  }, [user, posts, applications, notifications, users, blocks, reports, notificationSettings]);
 
   const initializeSampleData = () => {
     // Create sample users
@@ -324,6 +389,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       message: `${user.building}동 ${user.unit}호 이웃님이 신청하셨습니다.`,
       createdAt: new Date().toISOString(),
       read: false,
+      priority: 'normal',
     };
     setNotifications(prev => [notification, ...prev]);
   };
@@ -373,6 +439,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         message: `${user.building}동 ${user.unit}호 이웃님이 신청을 취소하셨습니다.`,
         createdAt: new Date().toISOString(),
         read: false,
+        priority: 'normal',
       };
       setNotifications(prev => [notification, ...prev]);
     }
@@ -430,6 +497,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               : '신청하신 요청에 다른 이웃님이 선택되었습니다.',
           createdAt: new Date().toISOString(),
           read: false,
+          priority: 'high', // Important notification
         };
         setNotifications(prev => [notification, ...prev]);
       }
@@ -493,6 +561,62 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const getUserById = (id: string) => users.find(u => u.id === id);
 
+  const blockUser = (userId: string) => {
+    if (!user) return;
+
+    const existingBlock = blocks.find(block => block.blockerId === user.id && block.blockedUserId === userId);
+    if (existingBlock) return;
+
+    const newBlock: Block = {
+      id: `block-${Date.now()}`,
+      blockerId: user.id,
+      blockedUserId: userId,
+      createdAt: new Date().toISOString(),
+    };
+
+    setBlocks(prev => [...prev, newBlock]);
+  };
+
+  const unblockUser = (userId: string) => {
+    setBlocks(prev => prev.filter(block => block.blockerId !== user?.id || block.blockedUserId !== userId));
+  };
+
+  const getBlockedUsers = () => {
+    if (!user) return [];
+    return users.filter(u => blocks.some(block => block.blockerId === user.id && block.blockedUserId === u.id));
+  };
+
+  const isUserBlocked = (userId: string) => {
+    if (!user) return false;
+    return blocks.some(block => block.blockerId === user.id && block.blockedUserId === userId);
+  };
+
+  const reportUser = (userId: string, postId: string | undefined, reason: Report['reason'], description: string) => {
+    if (!user) return;
+
+    const newReport: Report = {
+      id: `report-${Date.now()}`,
+      reporterId: user.id,
+      reportedUserId: userId,
+      postId,
+      reason,
+      description,
+      status: 'pending',
+      createdAt: new Date().toISOString(),
+    };
+
+    setReports(prev => [...prev, newReport]);
+  };
+
+  const getUserReports = () => {
+    if (!user) return [];
+    return reports.filter(report => report.reporterId === user.id);
+  };
+
+  const updateNotificationSettings = (settings: Partial<NotificationSettings>) => {
+    setNotificationSettings(prev => ({ ...prev, ...settings }));
+  };
+
   return (
     <AppContext.Provider
       value={{
@@ -500,6 +624,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         posts,
         applications,
         notifications,
+        blocks,
+        reports,
+        notificationSettings,
         login,
         setUserInfo,
         approveUser,
@@ -517,6 +644,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         getUserApplications,
         getUserPosts,
         getUserById,
+        blockUser,
+        unblockUser,
+        getBlockedUsers,
+        isUserBlocked,
+        reportUser,
+        getUserReports,
+        updateNotificationSettings,
       }}
     >
       {children}
