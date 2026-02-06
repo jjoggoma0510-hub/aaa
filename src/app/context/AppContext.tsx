@@ -1,7 +1,17 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import * as api from '../utils/api';
+import type {
+  Post as DBPost,
+  Profile,
+  Application as DBApplication,
+  Participation,
+  Notification as DBNotification,
+  NotificationSettings as DBNotificationSettings,
+  PostStatus as DBPostStatus,
+  ApplicationStatus as DBApplicationStatus,
+} from '../types';
 
-// Types
+// Legacy types for backward compatibility with existing UI
 export type PostStatus = 'recruiting' | 'in-progress' | 'confirmed' | 'closed';
 export type ApplicationStatus = 'pending' | 'selected' | 'not-selected' | 'cancelled';
 
@@ -47,7 +57,7 @@ export interface Notification {
   message: string;
   createdAt: string;
   read: boolean;
-  priority?: 'high' | 'normal'; // New: notification priority
+  priority?: 'high' | 'normal';
 }
 
 export interface HistoryItem {
@@ -56,7 +66,6 @@ export interface HistoryItem {
   timestamp: string;
 }
 
-// New: Block interface
 export interface Block {
   id: string;
   blockerId: string;
@@ -64,7 +73,6 @@ export interface Block {
   createdAt: string;
 }
 
-// New: Report interface
 export interface Report {
   id: string;
   reporterId: string;
@@ -76,7 +84,6 @@ export interface Report {
   createdAt: string;
 }
 
-// New: Notification settings
 export interface NotificationSettings {
   inApp: boolean;
   push: boolean;
@@ -93,18 +100,19 @@ interface AppContextType {
   blocks: Block[];
   reports: Report[];
   notificationSettings: NotificationSettings;
-  login: (phone: string) => void;
-  setUserInfo: (apartment: string, building: string, unit: string) => void;
+  loading: boolean;
+  login: (phone: string) => Promise<void>;
+  setUserInfo: (apartment: string, building: string, unit: string) => Promise<void>;
   approveUser: () => void;
   logout: () => void;
-  createPost: (post: Omit<Post, 'id' | 'authorId' | 'status' | 'createdAt' | 'history'>) => string;
-  updatePost: (id: string, updates: Partial<Post>) => void;
-  deletePost: (id: string) => void;
-  applyToPost: (postId: string) => void;
-  cancelApplication: (postId: string) => void;
-  selectApplicant: (postId: string, userId: string) => void;
+  createPost: (post: Omit<Post, 'id' | 'authorId' | 'status' | 'createdAt' | 'history'>) => Promise<string>;
+  updatePost: (postId: string, updates: Partial<Post>) => Promise<void>;
+  deletePost: (postId: string) => Promise<void>;
+  applyToPost: (postId: string) => Promise<void>;
+  cancelApplication: (postId: string) => Promise<void>;
+  selectApplicant: (postId: string, userId: string) => Promise<void>;
   closePost: (postId: string) => void;
-  markNotificationAsRead: (notificationId: string) => void;
+  markNotificationAsRead: (notificationId: string) => Promise<void>;
   getPostById: (id: string) => Post | undefined;
   getApplicationsByPostId: (postId: string) => Application[];
   getUserApplications: () => Application[];
@@ -116,32 +124,90 @@ interface AppContextType {
   isUserBlocked: (userId: string) => boolean;
   reportUser: (userId: string, postId: string | undefined, reason: Report['reason'], description: string) => void;
   getUserReports: () => Report[];
-  updateNotificationSettings: (settings: Partial<NotificationSettings>) => void;
+  updateNotificationSettings: (settings: Partial<NotificationSettings>) => Promise<void>;
+  refreshData: () => Promise<void>;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
-const STORAGE_KEY = 'neighborapp-data';
+// Conversion helpers
+const convertDBPostToLegacy = (dbPost: DBPost): Post => {
+  const statusMap: Record<DBPostStatus, PostStatus> = {
+    'OPEN': 'recruiting',
+    'IN_PROGRESS': 'in-progress',
+    'CONFIRMED': 'confirmed',
+    'CLOSED_BY_ADMIN': 'closed',
+    'CLOSED': 'closed',
+  };
 
-interface StorageData {
-  user: User | null;
-  posts: Post[];
-  applications: Application[];
-  notifications: Notification[];
-  users: User[];
-  blocks: Block[];
-  reports: Report[];
-  notificationSettings: NotificationSettings;
-}
+  const images = dbPost.post_images?.map(img => img.path) || [];
+  
+  return {
+    id: dbPost.id,
+    type: dbPost.type === 'HELP' ? 'help' : 'share',
+    authorId: dbPost.author_id,
+    title: dbPost.title,
+    description: dbPost.content,
+    images,
+    location: dbPost.place || undefined,
+    items: dbPost.items || undefined,
+    fee: dbPost.fee || undefined,
+    quantity: dbPost.quantity || undefined,
+    status: statusMap[dbPost.status],
+    createdAt: dbPost.created_at,
+    history: [], // Will be populated from activity logs if needed
+  };
+};
+
+const convertDBApplicationToLegacy = (dbApp: DBApplication): Application => {
+  const statusMap: Record<DBApplicationStatus, ApplicationStatus> = {
+    'APPLIED': 'pending',
+    'CONFIRMED': 'selected',
+    'NOT_SELECTED': 'not-selected',
+    'CANCELED': 'cancelled',
+  };
+
+  return {
+    id: dbApp.id,
+    postId: dbApp.post_id,
+    userId: dbApp.applicant_id,
+    status: statusMap[dbApp.status],
+    createdAt: dbApp.created_at,
+  };
+};
+
+const convertDBNotificationToLegacy = (dbNotif: DBNotification): Notification => {
+  return {
+    id: dbNotif.id,
+    userId: dbNotif.user_id,
+    postId: dbNotif.post_id || '',
+    type: dbNotif.type as any,
+    message: dbNotif.body,
+    createdAt: dbNotif.created_at,
+    read: dbNotif.is_read,
+    priority: dbNotif.is_important ? 'high' : 'normal',
+  };
+};
+
+const convertProfileToUser = (profile: Profile): User => {
+  return {
+    id: profile.user_id,
+    phone: profile.phone || '',
+    apartment: '', // Will be filled from apartment lookup
+    building: profile.dong,
+    unit: profile.ho,
+    isAdmin: false, // TODO: Add admin field to profiles table
+    isApproved: profile.status === 'APPROVED',
+  };
+};
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
+  const [apartmentId, setApartmentId] = useState<string>('');
   const [posts, setPosts] = useState<Post[]>([]);
   const [applications, setApplications] = useState<Application[]>([]);
+  const [participations, setParticipations] = useState<Participation[]>([]);
   const [notifications, setNotifications] = useState<Notification[]>([]);
-  const [users, setUsers] = useState<User[]>([]);
-  const [blocks, setBlocks] = useState<Block[]>([]);
-  const [reports, setReports] = useState<Report[]>([]);
   const [notificationSettings, setNotificationSettings] = useState<NotificationSettings>({
     inApp: true,
     push: true,
@@ -149,359 +215,423 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     applicationCancelled: true,
     statusChanged: true,
   });
+  const [blocks, setBlocks] = useState<Block[]>([]);
+  const [reports, setReports] = useState<Report[]>([]);
+  const [users, setUsers] = useState<User[]>([]);
+  const [loading, setLoading] = useState(true);
 
-  // Load data from localStorage
+  // Initialize apartment and load data
   useEffect(() => {
-    const stored = localStorage.getItem(STORAGE_KEY);
-    if (stored) {
+    const initApp = async () => {
       try {
-        const data: StorageData = JSON.parse(stored);
-        setUser(data.user);
-        setPosts(data.posts || []);
-        setApplications(data.applications || []);
-        setNotifications(data.notifications || []);
-        setUsers(data.users || []);
-        setBlocks(data.blocks || []);
-        setReports(data.reports || []);
-        setNotificationSettings(data.notificationSettings || {
-          inApp: true,
-          push: true,
-          applicationReceived: true,
-          applicationCancelled: true,
-          statusChanged: true,
-        });
+        // Get or create default apartment
+        const apartment = await api.apartmentsApi.getOrCreate('Green Hills Apartment');
+        setApartmentId(apartment.id);
+
+        // Try to restore user session from localStorage
+        const savedUserId = localStorage.getItem('userId');
+        if (savedUserId) {
+          const profile = await api.profilesApi.getById(savedUserId);
+          if (profile && profile.status === 'APPROVED') {
+            const user = convertProfileToUser(profile);
+            user.apartment = apartment.name;
+            setUser(user);
+            await loadUserData(savedUserId, apartment.id);
+          }
+        }
       } catch (error) {
-        console.error('Failed to load data:', error);
+        console.error('Error initializing app:', error);
+      } finally {
+        setLoading(false);
       }
-    }
-    
-    // Initialize with sample data if empty
-    const storedData = localStorage.getItem(STORAGE_KEY);
-    if (!storedData) {
-      initializeSampleData();
-    }
+    };
+
+    initApp();
   }, []);
 
-  // Save data to localStorage
-  useEffect(() => {
-    const data: StorageData = {
-      user,
-      posts,
-      applications,
-      notifications,
-      users,
-      blocks,
-      reports,
-      notificationSettings,
-    };
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-  }, [user, posts, applications, notifications, users, blocks, reports, notificationSettings]);
+  // Load user-specific data
+  const loadUserData = async (userId: string, aptId: string) => {
+    try {
+      // Load posts
+      const dbPosts = await api.postsApi.getByApartment(aptId);
+      setPosts(dbPosts.map(convertDBPostToLegacy));
 
-  const initializeSampleData = () => {
-    // Create sample users
-    const sampleUsers: User[] = [
-      {
-        id: 'user-1',
-        phone: '010-1234-5678',
-        apartment: '그린빌아파트',
-        building: '101',
-        unit: '501',
-        isAdmin: false,
-        isApproved: true,
-      },
-      {
-        id: 'user-2',
-        phone: '010-2345-6789',
-        apartment: '그린빌아파트',
-        building: '102',
-        unit: '302',
-        isAdmin: false,
-        isApproved: true,
-      },
-      {
-        id: 'user-3',
-        phone: '010-3456-7890',
-        apartment: '그린빌아파트',
-        building: '103',
-        unit: '801',
-        isAdmin: false,
-        isApproved: true,
-      },
-    ];
+      // Load notifications
+      const dbNotifications = await api.notificationsApi.getByUser(userId);
+      setNotifications(dbNotifications.map(convertDBNotificationToLegacy));
 
-    // Create sample posts
-    const samplePosts: Post[] = [
-      {
-        id: 'post-1',
-        type: 'share',
-        authorId: 'user-2',
-        title: '아이 장난감 나눔합니다',
-        description: '아이가 커서 안 쓰는 장난감들 나눔해요. 필요하신 분 가져가세요!',
-        images: [],
-        quantity: 5,
-        status: 'recruiting',
-        createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
-        history: [
-          {
-            type: 'created',
-            userId: 'user-2',
-            timestamp: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
-          },
-        ],
-      },
-      {
-        id: 'post-2',
-        type: 'help',
-        authorId: 'user-3',
-        title: '퇴근길에 우유 좀 사다주세요',
-        description: '아이 우유가 떨어졌는데 퇴근이 늦어서요. 편의점에서 서울우유 1L 2개만 부탁드립니다.',
-        images: [],
-        location: '단지 앞 편의점',
-        items: '서울우유 1L 2개',
-        fee: 5000,
-        status: 'recruiting',
-        createdAt: new Date(Date.now() - 1 * 60 * 60 * 1000).toISOString(),
-        history: [
-          {
-            type: 'created',
-            userId: 'user-3',
-            timestamp: new Date(Date.now() - 1 * 60 * 60 * 1000).toISOString(),
-          },
-        ],
-      },
-    ];
+      // Load notification settings
+      const dbSettings = await api.notificationSettingsApi.get(userId);
+      setNotificationSettings({
+        inApp: dbSettings.in_app_enabled,
+        push: dbSettings.push_enabled,
+        applicationReceived: dbSettings.toggle_apply,
+        applicationCancelled: dbSettings.toggle_cancel,
+        statusChanged: dbSettings.toggle_result,
+      });
 
-    setUsers(sampleUsers);
-    setPosts(samplePosts);
+      // Load all profiles for user lookup
+      const profiles = await api.profilesApi.getByApartment(aptId);
+      const mappedUsers = profiles.map(p => {
+        const u = convertProfileToUser(p);
+        u.apartment = 'Green Hills Apartment';
+        return u;
+      });
+      setUsers(mappedUsers);
+
+      // Load all applications and participations
+      const allApplications: Application[] = [];
+      const allParticipations: Participation[] = [];
+      
+      for (const post of dbPosts) {
+        if (post.type === 'HELP') {
+          const apps = await api.applicationsApi.getByPost(post.id);
+          allApplications.push(...apps.map(convertDBApplicationToLegacy));
+        } else {
+          const parts = await api.participationsApi.getByPost(post.id);
+          allParticipations.push(...parts);
+        }
+      }
+      
+      setApplications(allApplications);
+      setParticipations(allParticipations);
+    } catch (error) {
+      console.error('Error loading user data:', error);
+    }
   };
 
-  const login = (phone: string) => {
-    const newUser: User = {
-      id: `user-${Date.now()}`,
-      phone,
-      apartment: '그린빌아파트',
-      building: '',
-      unit: '',
-      isAdmin: false,
-      isApproved: false,
-    };
-    setUser(newUser);
+  const refreshData = async () => {
+    if (user && apartmentId) {
+      await loadUserData(user.id, apartmentId);
+    }
   };
 
-  const setUserInfo = (apartment: string, building: string, unit: string) => {
-    if (user) {
-      const updatedUser = { ...user, apartment, building, unit };
-      setUser(updatedUser);
-      setUsers(prev => [...prev, updatedUser]);
+  const login = async (phone: string) => {
+    try {
+      const profile = await api.profilesApi.getById(phone);
+      
+      if (profile) {
+        if (profile.status === 'BLOCKED') {
+          alert('차단된 계정입니다.');
+          return;
+        }
+        
+        const user = convertProfileToUser(profile);
+        user.apartment = 'Green Hills Apartment';
+        setUser(user);
+        localStorage.setItem('userId', profile.user_id);
+        
+        if (profile.status === 'APPROVED') {
+          await loadUserData(profile.user_id, apartmentId);
+        }
+      } else {
+        // Create new profile (pending approval)
+        const newProfile = await api.profilesApi.create({
+          user_id: phone,
+          apartment_id: apartmentId,
+          phone,
+          dong: '',
+          ho: '',
+          status: 'PENDING',
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        });
+        
+        const user = convertProfileToUser(newProfile);
+        user.apartment = 'Green Hills Apartment';
+        setUser(user);
+        localStorage.setItem('userId', newProfile.user_id);
+      }
+    } catch (error) {
+      console.error('Error logging in:', error);
+      alert('로그인 중 오류가 발생했습니다.');
+    }
+  };
+
+  const setUserInfo = async (apartment: string, building: string, unit: string) => {
+    if (!user) return;
+
+    try {
+      const updatedProfile = await api.profilesApi.create({
+        user_id: user.id,
+        apartment_id: apartmentId,
+        phone: user.phone,
+        dong: building,
+        ho: unit,
+        status: 'PENDING',
+        created_at: user.id,
+        updated_at: new Date().toISOString(),
+      });
+
+      setUser({
+        ...user,
+        apartment,
+        building,
+        unit,
+        isApproved: false,
+      });
+    } catch (error) {
+      console.error('Error setting user info:', error);
+      alert('정보 저장 중 오류가 발생했습니다.');
     }
   };
 
   const approveUser = () => {
-    if (user) {
-      setUser({ ...user, isApproved: true });
-    }
+    if (!user) return;
+    setUser({ ...user, isApproved: true });
+    // In real scenario, admin would call: api.profilesApi.updateStatus(user.id, 'APPROVED');
   };
 
   const logout = () => {
     setUser(null);
+    setPosts([]);
+    setApplications([]);
+    setNotifications([]);
+    localStorage.removeItem('userId');
   };
 
-  const createPost = (post: Omit<Post, 'id' | 'authorId' | 'status' | 'createdAt' | 'history'>): string => {
-    if (!user) return '';
-    
-    const newPost: Post = {
-      ...post,
-      id: `post-${Date.now()}`,
-      authorId: user.id,
-      status: 'recruiting',
-      createdAt: new Date().toISOString(),
-      history: [
-        {
-          type: 'created',
-          userId: user.id,
-          timestamp: new Date().toISOString(),
-        },
-      ],
-    };
-    
-    setPosts(prev => [newPost, ...prev]);
-    return newPost.id;
+  const createPost = async (postData: Omit<Post, 'id' | 'authorId' | 'status' | 'createdAt' | 'history'>): Promise<string> => {
+    if (!user) throw new Error('User not logged in');
+
+    try {
+      const dbPost = await api.postsApi.create({
+        apartment_id: apartmentId,
+        author_id: user.id,
+        type: postData.type === 'help' ? 'HELP' : 'SHARE',
+        title: postData.title,
+        content: postData.description,
+        place: postData.location || null,
+        items: postData.items || null,
+        fee: postData.fee || null,
+        quantity: postData.quantity || null,
+        is_food: false,
+        status: 'OPEN',
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      }, postData.images);
+
+      const newPost = convertDBPostToLegacy(dbPost);
+      setPosts(prev => [newPost, ...prev]);
+
+      return newPost.id;
+    } catch (error) {
+      console.error('Error creating post:', error);
+      throw error;
+    }
   };
 
-  const updatePost = (id: string, updates: Partial<Post>) => {
-    setPosts(prev => prev.map(post => 
-      post.id === id ? { ...post, ...updates } : post
-    ));
+  const updatePost = async (postId: string, updates: Partial<Post>) => {
+    try {
+      const dbUpdates: Partial<DBPost> = {};
+      
+      if (updates.title) dbUpdates.title = updates.title;
+      if (updates.description) dbUpdates.content = updates.description;
+      if (updates.location !== undefined) dbUpdates.place = updates.location || null;
+      if (updates.items !== undefined) dbUpdates.items = updates.items || null;
+      if (updates.fee !== undefined) dbUpdates.fee = updates.fee || null;
+      if (updates.quantity !== undefined) dbUpdates.quantity = updates.quantity || null;
+
+      const updatedPost = await api.postsApi.update(postId, dbUpdates);
+      const legacyPost = convertDBPostToLegacy(updatedPost);
+
+      setPosts(prev => prev.map(p => p.id === postId ? legacyPost : p));
+    } catch (error) {
+      console.error('Error updating post:', error);
+      throw error;
+    }
   };
 
-  const deletePost = (id: string) => {
-    setPosts(prev => prev.filter(post => post.id !== id));
-    setApplications(prev => prev.filter(app => app.postId !== id));
+  const deletePost = async (postId: string) => {
+    try {
+      await api.postsApi.delete(postId);
+      setPosts(prev => prev.filter(p => p.id !== postId));
+      setApplications(prev => prev.filter(a => a.postId !== postId));
+    } catch (error) {
+      console.error('Error deleting post:', error);
+      throw error;
+    }
   };
 
-  const applyToPost = (postId: string) => {
+  const applyToPost = async (postId: string) => {
     if (!user) return;
 
     const post = posts.find(p => p.id === postId);
     if (!post) return;
 
-    // Check if already applied
-    const existingApp = applications.find(
-      app => app.postId === postId && app.userId === user.id
-    );
-    if (existingApp) return;
+    try {
+      if (post.type === 'help') {
+        const dbApp = await api.applicationsApi.create({
+          post_id: postId,
+          applicant_id: user.id,
+          status: 'APPLIED',
+          created_at: new Date().toISOString(),
+        });
 
-    const newApplication: Application = {
-      id: `app-${Date.now()}`,
-      postId,
-      userId: user.id,
-      status: 'pending',
-      createdAt: new Date().toISOString(),
-    };
+        const newApp = convertDBApplicationToLegacy(dbApp);
+        setApplications(prev => [...prev, newApp]);
 
-    setApplications(prev => [...prev, newApplication]);
+        // Create notification for post author
+        await api.notificationsApi.create({
+          apartment_id: apartmentId,
+          user_id: post.authorId,
+          post_id: postId,
+          type: 'application-received',
+          title: '새 신청',
+          body: `${user.building}동 ${user.unit}호님이 신청하셨습니다.`,
+          is_important: false,
+          is_read: false,
+          created_at: new Date().toISOString(),
+        });
 
-    // Update post history
-    setPosts(prev => prev.map(p => {
-      if (p.id === postId) {
-        return {
-          ...p,
-          status: 'in-progress' as PostStatus,
-          history: [
-            ...p.history,
-            {
-              type: 'applied' as const,
-              userId: user.id,
-              timestamp: new Date().toISOString(),
-            },
-          ],
-        };
+        // Update local posts
+        setPosts(prev => prev.map(p => 
+          p.id === postId ? { ...p, status: 'in-progress' as PostStatus } : p
+        ));
+      } else {
+        const dbPart = await api.participationsApi.create({
+          post_id: postId,
+          participant_id: user.id,
+          status: 'JOINED',
+          created_at: new Date().toISOString(),
+        });
+
+        setParticipations(prev => [...prev, dbPart]);
+
+        // Create notification for post author
+        await api.notificationsApi.create({
+          apartment_id: apartmentId,
+          user_id: post.authorId,
+          post_id: postId,
+          type: 'application-received',
+          title: '새 참여',
+          body: `${user.building}동 ${user.unit}호님이 참여하셨습니다.`,
+          is_important: false,
+          is_read: false,
+          created_at: new Date().toISOString(),
+        });
+
+        setPosts(prev => prev.map(p => 
+          p.id === postId ? { ...p, status: 'in-progress' as PostStatus } : p
+        ));
       }
-      return p;
-    }));
 
-    // Notify author
-    const notification: Notification = {
-      id: `notif-${Date.now()}`,
-      userId: post.authorId,
-      postId,
-      type: 'application-received',
-      message: `${user.building}동 ${user.unit}호 이웃님이 신청하셨습니다.`,
-      createdAt: new Date().toISOString(),
-      read: false,
-      priority: 'normal',
-    };
-    setNotifications(prev => [notification, ...prev]);
-  };
-
-  const cancelApplication = (postId: string) => {
-    if (!user) return;
-
-    const application = applications.find(
-      app => app.postId === postId && app.userId === user.id
-    );
-    if (!application) return;
-
-    setApplications(prev =>
-      prev.map(app =>
-        app.id === application.id
-          ? { ...app, status: 'cancelled' as ApplicationStatus }
-          : app
-      )
-    );
-
-    // Update post history
-    setPosts(prev => prev.map(p => {
-      if (p.id === postId) {
-        return {
-          ...p,
-          history: [
-            ...p.history,
-            {
-              type: 'cancelled' as const,
-              userId: user.id,
-              timestamp: new Date().toISOString(),
-            },
-          ],
-        };
-      }
-      return p;
-    }));
-
-    // Notify author
-    const post = posts.find(p => p.id === postId);
-    if (post) {
-      const notification: Notification = {
-        id: `notif-${Date.now()}`,
-        userId: post.authorId,
-        postId,
-        type: 'application-cancelled',
-        message: `${user.building}동 ${user.unit}호 이웃님이 신청을 취소하셨습니다.`,
-        createdAt: new Date().toISOString(),
-        read: false,
-        priority: 'normal',
-      };
-      setNotifications(prev => [notification, ...prev]);
+      await refreshData();
+    } catch (error) {
+      console.error('Error applying to post:', error);
+      alert('신청 중 오류가 발생했습니다.');
     }
   };
 
-  const selectApplicant = (postId: string, userId: string) => {
+  const cancelApplication = async (postId: string) => {
+    if (!user) return;
+
     const post = posts.find(p => p.id === postId);
-    if (!post || !user) return;
+    if (!post) return;
 
-    // Update all applications for this post
-    setApplications(prev =>
-      prev.map(app => {
-        if (app.postId === postId && app.status === 'pending') {
-          return {
-            ...app,
-            status: app.userId === userId ? 'selected' : 'not-selected',
-          };
-        }
-        return app;
-      })
-    );
+    try {
+      if (post.type === 'help') {
+        const app = applications.find(a => a.postId === postId && a.userId === user.id);
+        if (!app) return;
 
-    // Update post status
-    setPosts(prev => prev.map(p => {
-      if (p.id === postId) {
-        return {
-          ...p,
-          status: 'confirmed' as PostStatus,
-          history: [
-            ...p.history,
-            {
-              type: 'selected' as const,
-              userId,
-              timestamp: new Date().toISOString(),
-            },
-          ],
-        };
+        await api.applicationsApi.updateStatus(app.id, 'CANCELED');
+        setApplications(prev => prev.map(a => 
+          a.id === app.id ? { ...a, status: 'cancelled' as ApplicationStatus } : a
+        ));
+
+        // Notify post author
+        await api.notificationsApi.create({
+          apartment_id: apartmentId,
+          user_id: post.authorId,
+          post_id: postId,
+          type: 'application-cancelled',
+          title: '신청 취소',
+          body: `${user.building}동 ${user.unit}호님이 신청을 취소했습니다.`,
+          is_important: false,
+          is_read: false,
+          created_at: new Date().toISOString(),
+        });
+      } else {
+        const part = participations.find(p => p.post_id === postId && p.participant_id === user.id);
+        if (!part) return;
+
+        await api.participationsApi.updateStatus(part.id, 'CANCELED');
+        setParticipations(prev => prev.map(p => 
+          p.id === part.id ? { ...p, status: 'CANCELED' } : p
+        ));
+
+        await api.notificationsApi.create({
+          apartment_id: apartmentId,
+          user_id: post.authorId,
+          post_id: postId,
+          type: 'application-cancelled',
+          title: '참여 취소',
+          body: `${user.building}동 ${user.unit}호님이 참여를 취소했습니다.`,
+          is_important: false,
+          is_read: false,
+          created_at: new Date().toISOString(),
+        });
       }
-      return p;
-    }));
 
-    // Notify all applicants
-    const postApplications = applications.filter(app => app.postId === postId);
-    postApplications.forEach(app => {
-      const applicantUser = users.find(u => u.id === app.userId);
-      if (applicantUser) {
-        const notification: Notification = {
-          id: `notif-${Date.now()}-${app.userId}`,
-          userId: app.userId,
-          postId,
-          type: app.userId === userId ? 'selected' : 'not-selected',
-          message:
-            app.userId === userId
-              ? '신청하신 요청에 선택되셨습니다!'
+      await refreshData();
+    } catch (error) {
+      console.error('Error cancelling application:', error);
+      alert('취소 중 오류가 발생했습니다.');
+    }
+  };
+
+  const selectApplicant = async (postId: string, userId: string) => {
+    if (!user) return;
+
+    const post = posts.find(p => p.id === postId);
+    if (!post) return;
+
+    try {
+      if (post.type === 'help') {
+        const app = applications.find(a => a.postId === postId && a.userId === userId);
+        if (!app) return;
+
+        await api.applicationsApi.confirm(app.id);
+
+        // Update local state
+        setApplications(prev => prev.map(a => {
+          if (a.postId === postId) {
+            if (a.userId === userId) {
+              return { ...a, status: 'selected' as ApplicationStatus };
+            } else if (a.status === 'pending') {
+              return { ...a, status: 'not-selected' as ApplicationStatus };
+            }
+          }
+          return a;
+        }));
+
+        setPosts(prev => prev.map(p => 
+          p.id === postId ? { ...p, status: 'confirmed' as PostStatus } : p
+        ));
+
+        // Send notifications to all applicants
+        const postApps = applications.filter(a => a.postId === postId);
+        for (const app of postApps) {
+          await api.notificationsApi.create({
+            apartment_id: apartmentId,
+            user_id: app.userId,
+            post_id: postId,
+            type: app.userId === userId ? 'selected' : 'not-selected',
+            title: app.userId === userId ? '선택되었습니다!' : '다른 이웃님이 선택되었습니다',
+            body: app.userId === userId 
+              ? '신청하신 요청에 선택되셨습니다!' 
               : '신청하신 요청에 다른 이웃님이 선택되었습니다.',
-          createdAt: new Date().toISOString(),
-          read: false,
-          priority: 'high', // Important notification
-        };
-        setNotifications(prev => [notification, ...prev]);
+            is_important: app.userId === userId,
+            is_read: false,
+            created_at: new Date().toISOString(),
+          });
+        }
       }
-    });
+
+      await refreshData();
+    } catch (error) {
+      console.error('Error selecting applicant:', error);
+      alert('선택 중 오류가 발생했습니다.');
+    }
   };
 
   const closePost = (postId: string) => {
@@ -509,53 +639,68 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     setPosts(prev => prev.map(p => {
       if (p.id === postId) {
-        return {
-          ...p,
-          status: 'closed' as PostStatus,
-          history: [
-            ...p.history,
-            {
-              type: 'admin-closed' as const,
-              userId: user.id,
-              timestamp: new Date().toISOString(),
-            },
-          ],
-        };
+        return { ...p, status: 'closed' as PostStatus };
       }
       return p;
     }));
 
-    // Notify author
-    const post = posts.find(p => p.id === postId);
-    if (post) {
-      const notification: Notification = {
-        id: `notif-${Date.now()}`,
-        userId: post.authorId,
-        postId,
-        type: 'admin-closed',
-        message: '관리자에 의해 게시글이 마감되었습니다.',
-        createdAt: new Date().toISOString(),
-        read: false,
-      };
-      setNotifications(prev => [notification, ...prev]);
-    }
+    // In real scenario: api.postsApi.update(postId, { status: 'CLOSED_BY_ADMIN' });
   };
 
-  const markNotificationAsRead = (notificationId: string) => {
-    setNotifications(prev =>
-      prev.map(notif =>
-        notif.id === notificationId ? { ...notif, read: true } : notif
-      )
-    );
+  const markNotificationAsRead = async (notificationId: string) => {
+    try {
+      await api.notificationsApi.markAsRead(notificationId);
+      setNotifications(prev => prev.map(n => 
+        n.id === notificationId ? { ...n, read: true } : n
+      ));
+    } catch (error) {
+      console.error('Error marking notification as read:', error);
+    }
   };
 
   const getPostById = (id: string) => posts.find(post => post.id === id);
 
-  const getApplicationsByPostId = (postId: string) =>
-    applications.filter(app => app.postId === postId);
+  const getApplicationsByPostId = (postId: string) => {
+    const post = posts.find(p => p.id === postId);
+    if (post?.type === 'help') {
+      return applications.filter(app => app.postId === postId);
+    }
+    // For share posts, convert participations to applications
+    return participations
+      .filter(p => p.post_id === postId)
+      .map(p => ({
+        id: p.id,
+        postId: p.post_id,
+        userId: p.participant_id,
+        status: p.status === 'JOINED' ? 'pending' as ApplicationStatus : 
+                p.status === 'CONFIRMED' ? 'selected' as ApplicationStatus :
+                p.status === 'CANCELED' ? 'cancelled' as ApplicationStatus :
+                'not-selected' as ApplicationStatus,
+        createdAt: p.created_at,
+      }));
+  };
 
-  const getUserApplications = () =>
-    user ? applications.filter(app => app.userId === user.id && app.status !== 'cancelled') : [];
+  const getUserApplications = () => {
+    if (!user) return [];
+    
+    const helpApps = applications.filter(app => 
+      app.userId === user.id && app.status !== 'cancelled'
+    );
+    
+    const shareApps = participations
+      .filter(p => p.participant_id === user.id && p.status !== 'CANCELED')
+      .map(p => ({
+        id: p.id,
+        postId: p.post_id,
+        userId: p.participant_id,
+        status: p.status === 'JOINED' ? 'pending' as ApplicationStatus : 
+                p.status === 'CONFIRMED' ? 'selected' as ApplicationStatus :
+                'not-selected' as ApplicationStatus,
+        createdAt: p.created_at,
+      }));
+    
+    return [...helpApps, ...shareApps];
+  };
 
   const getUserPosts = () => (user ? posts.filter(post => post.authorId === user.id) : []);
 
@@ -613,8 +758,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return reports.filter(report => report.reporterId === user.id);
   };
 
-  const updateNotificationSettings = (settings: Partial<NotificationSettings>) => {
-    setNotificationSettings(prev => ({ ...prev, ...settings }));
+  const updateNotificationSettings = async (settings: Partial<NotificationSettings>) => {
+    if (!user) return;
+
+    try {
+      const updatedSettings = { ...notificationSettings, ...settings };
+      
+      await api.notificationSettingsApi.update(user.id, {
+        user_id: user.id,
+        in_app_enabled: updatedSettings.inApp,
+        push_enabled: updatedSettings.push,
+        toggle_apply: updatedSettings.applicationReceived,
+        toggle_cancel: updatedSettings.applicationCancelled,
+        toggle_result: updatedSettings.statusChanged,
+        toggle_admin: true,
+        toggle_activity: true,
+        updated_at: new Date().toISOString(),
+      });
+
+      setNotificationSettings(updatedSettings);
+    } catch (error) {
+      console.error('Error updating notification settings:', error);
+    }
   };
 
   return (
@@ -627,6 +792,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         blocks,
         reports,
         notificationSettings,
+        loading,
         login,
         setUserInfo,
         approveUser,
@@ -651,6 +817,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         reportUser,
         getUserReports,
         updateNotificationSettings,
+        refreshData,
       }}
     >
       {children}
